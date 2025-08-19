@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Kyden Game (alpha 1.5)</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #1e1e2f;
+      font-family: sans-serif;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+    }
+    #highScore { color: white; font-size: 20px; font-weight: bold; margin-bottom: 10px; }
+    #game {
+      position: relative;
+      width: 600px;
+      height: 400px;
+      background: #333;
+      border: 3px solid #fff;
+      overflow: hidden;
+    }
+    .character { position: absolute; padding: 4px 8px; font-weight: bold; font-size: 16px; white-space: nowrap; border: 2px solid white; border-radius: 4px; }
+    #kyden { color: dodgerblue; border-color: dodgerblue; }
+    #jayden { color: limegreen; border-color: limegreen; }
+    .leo { color: red; border-color: red; }
+    .health-boost { color: gold; border-color: gold; }
+    #score, #health, #fpsCounter {
+      position: absolute; top: 10px; color: white; font-weight: bold; z-index: 10;
+    }
+    #score { left: 10px; }
+    #health { right: 10px; }
+    #fpsCounter { left: 50%; transform: translateX(-50%); display: none; }
+    #pauseText {
+      position: absolute; top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      color: white; font-size: 32px; font-weight: bold;
+      display: none; z-index: 100;
+    }
+    .damage {
+      position: absolute; font-size: 14px; font-weight: bold; color: orange;
+      animation: floatFade 3.5s forwards;
+      pointer-events: none;
+    }
+    @keyframes floatFade {
+      0% { opacity: 1; transform: translateY(0); }
+      85% { opacity: 1; transform: translateY(-20px); }
+      100% { opacity: 0; transform: translateY(-25px); }
+    }
+  </style>
+</head>
+<body>
+<div id="highScore">High Score: 0</div>
+<div id="game">
+  <div id="score">Score: 0</div>
+  <div id="health">HP: 20</div>
+  <div id="fpsCounter">FPS: 0</div>
+  <div id="pauseText">Paused</div>
+  <div class="character" id="kyden">Kyden</div>
+</div>
+
+<script>
+  const game = document.getElementById("game");
+  const kyden = document.getElementById("kyden");
+  const scoreText = document.getElementById("score");
+  const healthText = document.getElementById("health");
+  const fpsCounter = document.getElementById("fpsCounter");
+  const pauseText = document.getElementById("pauseText");
+  const highScoreText = document.getElementById("highScore");
+
+  let pos = { x: 50, y: 50 };
+  let score = 0;
+  let hp = 20;
+  let highScore = parseInt(localStorage.getItem("kydenHighScore") || "0");
+  let leos = [], leoDirs = [], leoFollowsKyden = [];
+  let healthBoosts = [];
+  let jayden = null, jaydenX = 0, jaydenY = 0, jaydenDir = { dx: 1.5, dy: 1.5 };
+
+  let keysPressed = {};
+  let paused = false, gameEnded = false;
+  let frameCount = 0, lastFpsTime = performance.now();
+  let showFPS = false;
+  let lastGlobalDamageTime = 0;
+  let lastRegenTime = Date.now();
+  let lastHealthSpawnTime = Date.now();
+
+  highScoreText.textContent = "High Score: " + highScore;
+
+  const MIN_SPAWN_DISTANCE = 100;
+  const GLOBAL_ATTACK_COOLDOWN = 800;
+
+  function updateHealthDisplay() {
+    healthText.innerText = `HP: ${hp}`;
+    healthText.style.color = hp <= 5 ? "red" : hp > 20 ? "lime" : "white";
+  }
+
+  function randomPosAvoidingKyden(maxX, maxY) {
+    let x, y, tries = 0;
+    do {
+      x = Math.floor(Math.random() * maxX);
+      y = Math.floor(Math.random() * maxY);
+      if (Math.hypot(x - pos.x, y - pos.y) > MIN_SPAWN_DISTANCE) break;
+      tries++;
+    } while (tries < 100);
+    return { x, y };
+  }
+
+  function checkCollision(a, b) {
+    const A = a.getBoundingClientRect();
+    const B = b.getBoundingClientRect();
+    return !(A.right < B.left || A.left > B.right || A.bottom < B.top || A.top > B.bottom);
+  }
+
+  function showDamage(x, y, val) {
+    const d = document.createElement("div");
+    d.classList.add("damage");
+    d.style.left = x + "px";
+    d.style.top = y + "px";
+    d.textContent = `-${val}`;
+    game.appendChild(d);
+    setTimeout(() => d.remove(), 3500);
+  }
+
+  function spawnLeo() {
+    const leo = document.createElement("div");
+    leo.classList.add("character", "leo");
+    leo.textContent = "Leo";
+    const start = randomPosAvoidingKyden(550, 370);
+    leo.style.left = start.x + "px";
+    leo.style.top = start.y + "px";
+    game.appendChild(leo);
+    leos.push(leo);
+    leoDirs.push({ dx: Math.random() < 0.5 ? 1 : -1, dy: Math.random() < 0.5 ? 1 : -1 });
+    leoFollowsKyden.push(Math.random() < 0.1);
+  }
+
+  function spawnJayden() {
+    if (jayden && game.contains(jayden)) game.removeChild(jayden);
+    jayden = document.createElement("div");
+    jayden.classList.add("character");
+    jayden.id = "jayden";
+    jayden.textContent = "Jayden";
+    game.appendChild(jayden);
+    let tries = 0;
+    do {
+      const p = randomPosAvoidingKyden(550, 370);
+      jaydenX = p.x;
+      jaydenY = p.y;
+      jayden.style.left = jaydenX + "px";
+      jayden.style.top = jaydenY + "px";
+      tries++;
+    } while (checkCollision(jayden, kyden) && tries < 20);
+    jaydenDir = { dx: Math.random() < 0.5 ? 1.5 : -1.5, dy: Math.random() < 0.5 ? 1.5 : -1.5 };
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "p") {
+      paused = !paused;
+      pauseText.style.display = paused ? "block" : "none";
+    } else if (e.key.toLowerCase() === "i") {
+      showFPS = !showFPS;
+      fpsCounter.style.display = showFPS ? "block" : "none";
+    } else {
+      keysPressed[e.key] = true;
+    }
+  });
+  document.addEventListener("keyup", (e) => keysPressed[e.key] = false);
+
+  function moveKyden() {
+    const step = 2;
+    if (keysPressed["ArrowUp"] || keysPressed["w"] || keysPressed["W"]) pos.y -= step;
+    if (keysPressed["ArrowDown"] || keysPressed["s"] || keysPressed["S"]) pos.y += step;
+    if (keysPressed["ArrowLeft"] || keysPressed["a"] || keysPressed["A"]) pos.x -= step;
+    if (keysPressed["ArrowRight"] || keysPressed["d"] || keysPressed["D"]) pos.x += step;
+    pos.x = Math.max(0, Math.min(550, pos.x));
+    pos.y = Math.max(0, Math.min(370, pos.y));
+    kyden.style.left = pos.x + "px";
+    kyden.style.top = pos.y + "px";
+  }
+
+  function moveJayden() {
+    jaydenX += jaydenDir.dx;
+    jaydenY += jaydenDir.dy;
+    if (jaydenX <= 0 || jaydenX >= 550) jaydenDir.dx *= -1;
+    if (jaydenY <= 0 || jaydenY >= 370) jaydenDir.dy *= -1;
+    jayden.style.left = jaydenX + "px";
+    jayden.style.top = jaydenY + "px";
+  }
+
+  function moveLeos() {
+    leos.forEach((leo, i) => {
+      let left = parseFloat(leo.style.left);
+      let top = parseFloat(leo.style.top);
+      const dir = leoDirs[i];
+      const speed = leoFollowsKyden[i] ? 1.2 : 1.5;
+      if (leoFollowsKyden[i]) {
+        const dx = pos.x - left;
+        const dy = pos.y - top;
+        const d = Math.hypot(dx, dy);
+        if (d > 1) {
+          left += (dx / d) * speed;
+          top += (dy / d) * speed;
+        }
+      } else {
+        if (left <= 0 || left >= 550) dir.dx *= -1;
+        if (top <= 0 || top >= 370) dir.dy *= -1;
+        left += dir.dx * speed;
+        top += dir.dy * speed;
+      }
+      leo.style.left = left + "px";
+      leo.style.top = top + "px";
+    });
+  }
+
+  function spawnHealthBoost() {
+    const now = Date.now();
+    if (now - lastHealthSpawnTime < 10000) return;
+    if (healthBoosts.length >= 2) return;
+    if (hp >= 10) return;
+    if (Math.random() < 0.5) {
+      lastHealthSpawnTime = now;
+      const boost = document.createElement("div");
+      boost.classList.add("character", "health-boost");
+      boost.textContent = "Health Boost";
+      const isMega = Math.random() < 0.2;
+      boost.dataset.heal = isMega ? "20" : "10";
+      const p = randomPosAvoidingKyden(550, 370);
+      boost.style.left = p.x + "px";
+      boost.style.top = p.y + "px";
+      game.appendChild(boost);
+      healthBoosts.push(boost);
+      setTimeout(() => {
+        if (healthBoosts.includes(boost)) {
+          game.removeChild(boost);
+          healthBoosts = healthBoosts.filter(b => b !== boost);
+        }
+      }, 8000);
+    }
+  }
+
+  function gameOver() {
+    if (gameEnded) return;
+    gameEnded = true;
+    if (score > highScore) {
+      highScore = score;
+      localStorage.setItem("kydenHighScore", highScore);
+      highScoreText.textContent = "High Score: " + highScore;
+    }
+    alert("Game Over! Final Score: " + score);
+    location.reload();
+  }
+
+  function gameLoop() {
+    if (!paused) {
+      moveKyden();
+      moveLeos();
+      if (jayden) moveJayden();
+
+      const now = Date.now();
+
+      if (jayden && checkCollision(kyden, jayden)) {
+        score++;
+        scoreText.textContent = "Score: " + score;
+        spawnLeo();
+        if (Math.random() < 0.5) spawnLeo();
+        spawnJayden();
+      }
+
+      leos.forEach(leo => {
+        if (checkCollision(kyden, leo) && now - lastGlobalDamageTime > GLOBAL_ATTACK_COOLDOWN) {
+          const dmg = Math.floor(Math.random() * 3) + 1;
+          hp -= dmg;
+          updateHealthDisplay();
+          lastGlobalDamageTime = now;
+          lastRegenTime = now;
+          if (hp <= 5) {
+            healthText.style.color = 'white';
+          } else {
+            healthText.style.color = 'red';
+          }
+          setTimeout(updateHealthDisplay, 200);
+          showDamage(parseFloat(leo.style.left), parseFloat(leo.style.top), dmg);
+          if (hp <= 0) gameOver();
+        }
+      });
+
+      healthBoosts.forEach(b => {
+        if (checkCollision(kyden, b)) {
+          const heal = parseInt(b.dataset.heal);
+          const max = heal === 20 ? 40 : 20;
+          hp = Math.min(hp + heal, max);
+          updateHealthDisplay();
+          game.removeChild(b);
+          healthBoosts = healthBoosts.filter(bb => bb !== b);
+        }
+      });
+
+      // Regen every 3 sec
+      if (now - lastRegenTime >= 3000 && hp < 20) {
+        const before = hp;
+        hp++;
+        updateHealthDisplay();
+        lastRegenTime = now;
+        if (hp > before) {
+          healthText.style.color = 'lime';
+          setTimeout(updateHealthDisplay, 200);
+        }
+      }
+
+      frameCount++;
+      if (now - lastFpsTime >= 1000) {
+        if (showFPS) fpsCounter.textContent = `FPS: ${frameCount}`;
+        frameCount = 0;
+        lastFpsTime = now;
+      }
+
+      spawnHealthBoost();
+
+      if (score >= 10 && leos.length > 10 && Math.random() < 0.006) {
+        const idx = Math.floor(Math.random() * leos.length);
+        game.removeChild(leos[idx]);
+        leos.splice(idx, 1);
+        leoDirs.splice(idx, 1);
+        leoFollowsKyden.splice(idx, 1);
+      }
+    }
+    requestAnimationFrame(gameLoop);
+  }
+
+  spawnLeo();
+  spawnJayden();
+  requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
